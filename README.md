@@ -4,11 +4,15 @@ Recreate a black-and-white video as **white pentomino figures on black**, with
 visible space between the figures and a frame-to-frame behaviour where most
 figures stay put and only the ones the picture moved are rearranged.
 
-Built for one clip — [Bad Apple!!](https://example.invalid/source-video)
-(640×480, 30 fps, 3:39) — but the pipeline is generic: any grayscale video works.
+Built for one clip — *Bad Apple!!* (640×480, 30 fps, 3:39) — but the pipeline is
+generic: any grayscale video works.
 
-The source video is not committed. Fetch it with `scripts/download.sh`
-(the source URL and the 640×480 format id are the defaults).
+The source video is not committed and its link is not stored in this repo.
+`scripts/download.sh` fetches it, but you have to supply the page yourself:
+
+```bash
+URL='...' ./scripts/download.sh
+```
 
 ## Results
 

@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Fetch the source clip into data/. The video is not committed (copyright).
+# Fetch the source clip into data/. The video itself is not committed.
+# The URL is deliberately not stored here: pass it explicitly,
+#   URL='...' ./scripts/download.sh
 set -euo pipefail
 
-URL="${URL:-https://example.invalid/source-video}"
-FORMAT="${FORMAT:-default-276-0}"          # 640x480 for this source
+URL="${URL:?set URL to the video page you have the rights to use}"
+FORMAT="${FORMAT:-default-276-0}"          # 640x480 for this source; override as needed
 OUT="${OUT:-data/source.%(ext)s}"
 
 mkdir -p "$(dirname "$OUT")"
