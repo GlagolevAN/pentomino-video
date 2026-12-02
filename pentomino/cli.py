@@ -12,7 +12,7 @@ import cv2
 import numpy as np
 
 from .demand import PolarityTracker, Smoothed, to_grid
-from .pack import occupancy, solve
+from .pack import decorate, occupancy, solve
 from .render import Renderer
 from .tiler import Tiler
 from .video import FrameReader, FrameWriter, probe
@@ -118,7 +118,7 @@ def cmd_preview(args):
     seams = [int(v) for v in args.seam.split(",")]
     pols = [v.strip() for v in args.polarity.split(",")]
 
-    renderers = {s: Renderer(gw, gh, args.cell, s) for s in seams}
+    renderers = {s: Renderer(gw, gh, args.cell, s, args.rot_step) for s in seams}
     print(f"grid {gw}x{gh}, output {width}x{height}, frames {frames}")
 
     table = {}
@@ -135,7 +135,9 @@ def cmd_preview(args):
                 local["polarity"] = pol
                 ns = argparse.Namespace(**local)
                 d, _ = _prepare(gray, gw, gh, ns)
-                pieces = solve(d, budget=args.budget, tau=args.tau)
+                pieces = decorate(solve(d, budget=args.budget, tau=args.tau),
+                                  args.seed, args.rot, -args.rot_range,
+                                  args.rot_range, args.rot_step)
                 covered = occupancy(pieces, gh, gw)
                 target = d > 0.5
                 union = np.logical_or(covered, target).sum()
@@ -170,7 +172,7 @@ def cmd_render(args):
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
 
-    renderer = Renderer(gw, gh, args.cell, args.seam)
+    renderer = Renderer(gw, gh, args.cell, args.seam, args.rot_step)
     tiler = Tiler(
         budget=args.budget,
         tau=args.tau,
@@ -178,6 +180,10 @@ def cmd_render(args):
         churn=args.churn,
         burst=args.burst,
         burst_frac=args.burst_frac,
+        rot=args.rot,
+        rot_range=args.rot_range,
+        rot_step=args.rot_step,
+        seed=args.seed,
     )
     smooth = Smoothed(args.alpha)
     polarity = PolarityTracker(args.polarity, args.deadband) if args.polarity != "keep" else None
@@ -263,6 +269,8 @@ def cmd_render(args):
         "grid": [gw, gh],
         "cell_px": args.cell,
         "seam_px": args.seam,
+        "rot_share": args.rot,
+        "rot_range": args.rot_range,
         "budget": args.budget,
         "moved_mean_dense": float(churn[dense].mean()) if dense.any() else None,
         "moved_p95_dense": float(np.percentile(churn[dense], 95)) if dense.any() else None,
@@ -291,14 +299,21 @@ def build_parser():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--src", required=True)
     common.add_argument("--out-width", type=int, default=1280)
-    common.add_argument("--cell", type=int, default=32)
+    common.add_argument("--cell", type=int, default=20)
     common.add_argument("--gamma", type=float, default=1.4)
     common.add_argument("--no-stretch", action="store_true")
-    common.add_argument("--budget", type=int, default=200)
+    common.add_argument("--budget", type=int, default=600)
     common.add_argument("--tau", type=float, default=0.75)
     common.add_argument("--polarity", default="keep",
                         help="keep | auto | invert (preview accepts a comma list)")
     common.add_argument("--deadband", type=float, default=0.04)
+    common.add_argument("--rot", type=float, default=0.4,
+                        help="share of newly placed pieces that get a tilt")
+    common.add_argument("--rot-range", type=float, default=20.0,
+                        help="max tilt in degrees, both ways")
+    common.add_argument("--rot-step", type=float, default=5.0,
+                        help="tilt quantisation in degrees")
+    common.add_argument("--seed", type=int, default=0)
 
     a = sub.add_parser("analyze", parents=[common])
     a.add_argument("--every", type=int, default=6)

@@ -24,7 +24,7 @@ among the pieces anchored there is still free, so shapes stay varied.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -38,11 +38,47 @@ _JITTER_CACHE = {}
 
 @dataclass(frozen=True, slots=True)
 class Placement:
-    """A piece, identified by orientation index and top-left grid cell."""
+    """A piece: orientation index, top-left grid cell, and a render tilt."""
 
     oi: int
     y: int
     x: int
+    rot: float = 0.0
+
+
+def _hash01(*vals):
+    """Stable hash to [0, 1); used to make rotation reproducible per position."""
+    h = 0x811C9DC5
+    for v in vals:
+        h = (h ^ (int(v) & 0xFFFFFFFF)) * 0x01000193
+        h &= 0xFFFFFFFF
+    return h / 0xFFFFFFFF
+
+
+def rotation_for(p, seed=0, probability=0.4, lo=-20.0, hi=20.0, step=5.0):
+    """Tilt for a piece, derived from its identity and position.
+
+    Deliberately *not* drawn from an RNG stream: a piece that is dropped and
+    re-created in the same place must get the same angle, otherwise the mosaic
+    flickers every time the churn budget replaces a figure.  Only newly placed
+    pieces are decorated; surviving pieces keep the angle they were born with.
+    """
+    if probability <= 0.0:
+        return 0.0
+    if _hash01(p.oi + 1, p.y + 101, p.x + 1009, seed) >= probability:
+        return 0.0
+    n = max(0, int(round((hi - lo) / step)))
+    k = min(n, int(_hash01(p.oi + 7, p.y + 13, p.x + 31, seed + 1) * (n + 1)))
+    angle = lo + step * k
+    return float(angle)
+
+
+def decorate(pieces, seed=0, probability=0.4, lo=-20.0, hi=20.0, step=5.0):
+    """Attach tilts to a batch of new placements."""
+    return [
+        replace(p, rot=rotation_for(p, seed, probability, lo, hi, step))
+        for p in pieces
+    ]
 
 
 def _jitter(oi, shape):

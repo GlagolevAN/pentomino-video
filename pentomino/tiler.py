@@ -33,7 +33,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .pack import Packer, Placement, occupancy, solve
+from .pack import Packer, Placement, decorate, occupancy, solve
 from .shapes import ORIENTATIONS
 
 
@@ -60,6 +60,10 @@ class Tiler:
         burst_frac=0.55,
         credit_max=1.0,
         grow=0.25,
+        rot=0.4,
+        rot_range=20.0,
+        rot_step=5.0,
+        seed=0,
     ):
         for name, value in (("churn", churn), ("burst", burst),
                             ("burst_frac", burst_frac)):
@@ -73,8 +77,17 @@ class Tiler:
         self.burst_frac = burst_frac
         self.credit_max = credit_max
         self.grow = grow
+        self.rot = rot
+        self.rot_range = rot_range
+        self.rot_step = rot_step
+        self.seed = seed
         self.credit = 0.0
         self.pieces: list[Placement] = []
+
+    def decorate(self, pieces):
+        """Tilt newly placed pieces only; survivors keep the angle they were born with."""
+        return decorate(pieces, self.seed, self.rot,
+                        -self.rot_range, self.rot_range, self.rot_step)
 
     def reset(self):
         self.pieces = []
@@ -91,7 +104,7 @@ class Tiler:
         gh, gw = demand.shape
 
         if not self.pieces:
-            new = solve(demand, budget=self.budget, tau=self.tau)
+            new = self.decorate(solve(demand, budget=self.budget, tau=self.tau))
             self.pieces = new
             self.credit = 0.0
             return new, StepInfo(0, 0, len(new), 1.0)
@@ -114,7 +127,9 @@ class Tiler:
         free = ~occupancy(alive, gh, gw)
         grow_budget = min(self.budget - len(alive),
                           max(2, int(self.grow * self.budget)))
-        added = Packer(demand).fill(free, grow_budget, self.tau) if grow_budget > 0 else []
+        added = []
+        if grow_budget > 0:
+            added = self.decorate(Packer(demand).fill(free, grow_budget, self.tau))
 
         self.pieces = alive + added
         moved = dropped / max(1, n)

@@ -13,25 +13,29 @@ The source video is not committed. Fetch it with `scripts/download.sh`
 ## Results
 
 Output is 1280×960 (2× the source), 30 fps, 6573 frames, exactly matching the
-source frame count. All four variants take ~1 minute each to render.
+source frame count.
 
-| variant | pieces/frame | moved/frame | moved p95 | IoU | size |
-|---|---|---|---|---|---|
-| `auto` seam 3 | 54.5 | 8.4% | 18.2% | 0.838 | 11.7 MB |
-| `auto` seam 10 | 54.5 | 8.4% | 18.2% | 0.838 | 4.3 MB |
-| `keep` seam 3 | 101.1 | 7.2% | 13.4% | 0.870 | 16.8 MB |
-| `keep` seam 10 | 101.1 | 7.2% | 13.4% | 0.870 | 4.9 MB |
+| variant | grid | pieces/frame | moved/frame | moved p95 | IoU | size |
+|---|---|---|---|---|---|---|
+| **`keep` seam 3, tilt 40%** (default) | 64×48 | 264.1 | 7.4% | 14.3% | 0.897 | 21.7 MB |
+| `keep` seam 3, no tilt | 64×48 | 264.1 | 7.4% | 14.3% | 0.897 | 15.0 MB |
+| `auto` seam 3 | 40×30 | 54.5 | 8.4% | 18.2% | 0.838 | 11.7 MB |
+| `keep` seam 3 | 40×30 | 101.1 | 7.2% | 13.4% | 0.870 | 16.8 MB |
+| `auto` seam 10 | 40×30 | 54.5 | 8.4% | 18.2% | 0.838 | 4.3 MB |
+| `keep` seam 10 | 40×30 | 101.1 | 7.2% | 13.4% | 0.870 | 4.9 MB |
 
 * **`moved`** is the share of figures that existed in the previous frame and had
   to leave in this one. That is the number the "most figures stay put"
   requirement is about, so it is measured directly rather than assumed.
-* `seam` only changes the render, never the layout, so the two seam variants of
-  the same polarity are pixel-identical in coverage and differ only in how much
-  each piece is shrunk.
+* Tilt does not change the layout at all: the two 64×48 `keep` rows have
+  identical piece counts, churn and IoU, and differ only in the render (21.7 MB
+  vs 15.0 MB, because tilted edges cost more bits).
+* `seam` changes only the render as well, so the two seam variants of the same
+  polarity are pixel-identical in coverage.
 
 `auto` and `keep` are the two readings of the source, explained under
-[Polarity](#polarity). Look at `out/compare_*.mp4` (source left, render right)
-and `out/sheet_final_*.png` (12 frames tiled) to choose.
+[Polarity](#6-polarity). Look at `out/compare_*.mp4` (source left, render right)
+and `out/sheet_*.png` (12 frames tiled).
 
 ## Install
 
@@ -42,8 +46,8 @@ python3 -m pip install -r requirements.txt     # numpy, opencv-python-headless
 `ffmpeg` must be on `PATH`. Note that **this repo does not use OpenCV's video
 I/O**: the build on the target box is compiled with `FFMPEG: NO`, so
 `cv2.VideoCapture` cannot open anything. `pentomino/video.py` drives the
-`ffmpeg` binary over pipes instead; cv2 is only used for `resize`, `erode` and
-`connectedComponents`.
+`ffmpeg` binary over pipes instead; cv2 is only used for `resize`, `erode`,
+`warpAffine` and `connectedComponents`.
 
 ## Usage
 
@@ -56,9 +60,12 @@ python3 -m pentomino.cli preview --src data/source.mp4 \
     --seam 3,10 --polarity keep,auto --out out/preview
 
 python3 -m pentomino.cli render --src data/source.mp4 \
-    --out out/badapple_auto_seam3.mp4 --seam 3 --polarity auto \
+    --out out/badapple.mp4 --seam 3 --polarity keep \
     --metrics out/metrics.csv --report out/report.json
 ```
+
+Defaults are the chosen look: `--cell 20`, `--seam 3`, `--polarity keep`,
+`--budget 600`, `--rot 0.4 --rot-range 20`. A full render takes ~110 s.
 
 `render` accepts `--start` / `--end` (frame numbers, `--end 0` means "to the
 end") for excerpts. `preview` solves each requested frame independently, so it
@@ -68,7 +75,7 @@ shows the look without needing the temporal pass.
 
 ### 1. Demand field
 
-Each frame is downsampled to a coarse grid (40×30 cells at 32 px per cell).
+Each frame is downsampled to a coarse grid (64×48 cells at 20 px per cell).
 Cell `(y, x)` of the demand field `D` says how much white ink belongs there, in
 `[0, 1]`. Everything downstream only ever sees this grid, which is what makes
 the search cheap and — more importantly — makes it stable: sub-cell jitter in
@@ -99,10 +106,9 @@ pick one orientation every time — 147 of 163 pieces were the same `F`.
 
 Instead, take the **topmost-leftmost bright cell that is still uncovered** and
 choose the best piece *that covers that cell*. No coverable cell is skipped, so
-dense regions stay dense (IoU 0.84–0.87), and the choice among the candidates
-anchored there is still free, so all twelve shapes appear. A deterministic
-`1e-3` jitter breaks exact ties without ever overriding a real difference in
-gain.
+dense regions stay dense, and the choice among the candidates anchored there is
+still free, so all twelve shapes appear. A deterministic `1e-3` jitter breaks
+exact ties without ever overriding a real difference in gain.
 
 ### 4. The gap is a render property
 
@@ -118,15 +124,44 @@ fill their bounding box, so without padding first the seam silently does not
 exist and neighbouring pieces merge. `render.py` pads by `seam` before eroding
 and crops afterwards.
 
-### 5. Temporal behaviour: a token bucket, not a percentage
+### 5. Tilt
+
+Some figures are rendered at a small angle (`--rot 0.4`, `--rot-range 20`). Two
+details make this work:
+
+**The angle comes from a hash of the piece's identity and position, not from an
+RNG.** A piece that is dropped and re-created in the same place therefore gets
+the same angle, so the churn budget cannot make the mosaic flicker. Only newly
+placed pieces are decorated; survivors keep the angle they were born with.
+
+**The rotated raster is clipped to the piece's own cells, inset by 2 px.** This
+is the only cheap thing that actually guarantees separation, because every other
+piece is at least `seam` px inside its own cells and cell sets are disjoint.
+
+Two obvious alternatives are wrong, and both were measured:
+
+* Fitting the rotated bitmap inside its axis-aligned bounding box is not enough —
+  adjacent pieces interlock through the notches *inside* each other's bboxes, so
+  a bbox-safe tilt still closes gaps the unrotated layout left open: 480 pieces
+  rendered as 364 blobs.
+* Shrinking the rotated shape until it fits inside its *eroded* footprint costs
+  ~90% of the area (mean scale 0.28): the eroded skeleton of a pentomino is far
+  too thin to contain a rotated copy of itself.
+
+Clipping costs ~16% of the area on average at ±20°, which reads as "some figures
+are a bit smaller and tilted". Verified on a real frame: axis-aligned edge energy
+drops from 0.85 (no tilt) to 0.72, with the difference appearing in the diagonal
+bins.
+
+### 6. Temporal behaviour: a token bucket, not a percentage
 
 Every existing piece is scored by how white its own five cells still are; pieces
 below `keep_fit` may leave, but only as fast as a change budget allows. The
 budget refills at `churn * budget` per frame and accumulates up to one full
-set's worth, so `moved` stays around 7–8% per frame regardless of how violent
-the source is. When survival collapses (under 45% of pieces still fit), the
-refill rate jumps to `burst` so a scene change resolves in a few frames instead
-of half a second.
+set's worth, so `moved` stays around 7% per frame regardless of how violent the
+source is. When survival collapses (under 45% of pieces still fit), the refill
+rate jumps to `burst` so a scene change resolves in a few frames instead of half
+a second.
 
 The budget is tied to the *piece budget*, not the current piece count. A
 percentage of the current count starves small sets: with one piece on screen
@@ -135,22 +170,23 @@ and the set could never grow. An absolute count is just as wrong in the other
 direction — with 13 pieces and a 12-token budget the set entered a 2-frame limit
 cycle (13 → 1 → 13). The fractional carry is what makes it scale.
 
-### 6. Polarity
+### 7. Polarity
 
 Roughly 41% of Bad Apple's frames are majority-white, and the clip deliberately
 flips between white-on-black and black-on-white. Both readings are implemented:
 
-* **`keep`** tiles the bright regions literally. On an inverted scene you get a
-  wall of white pieces with a silhouette-shaped hole in it. Higher coverage
-  (101 pieces/frame), and it preserves the clip's own polarity rhythm.
+* **`keep`** (default) tiles the bright regions literally. On an inverted scene
+  you get a wall of white pieces with a silhouette-shaped hole in it. Higher
+  coverage, and it preserves the clip's own polarity rhythm.
 * **`auto`** inverts majority-bright frames, so the figures are always the
   minority (silhouette) region and the result is always white-on-black. Fewer
-  pieces (54.5/frame), closer to a literal reading of the brief.
+  pieces per frame, closer to a literal reading of the brief, but it renders the
+  clip's 99%-white flashes as near-black.
 
 Inversion is decided with a ±0.04 deadband so a 50/50 frame cannot flicker
 polarity; a flip resets the temporal EMA.
 
-### 7. No cut detector, on purpose
+### 8. No cut detector, on purpose
 
 The usual approach is to reset the state on a scene cut. Here the median
 frame-to-frame difference over the whole clip is 0.10 and 49.5% of frames exceed
@@ -161,29 +197,34 @@ there is no cut detector, and the churn budget provides the dissolve.
 
 ## Verification
 
-These are measured, not assumed (`--check-every 30`, 219 checks per variant):
+Measured, not assumed. `--check-every 15` on the vertical slice, `--check-every
+30` on full renders:
 
 | check | result |
 |---|---|
 | Output frame count vs source | 6573 vs 6573, duration 219.100 s |
 | Every sampled frame is strictly `{0, 255}` before encoding | 0 failures |
-| `connectedComponents(frame) == len(pieces)` | 0 failures — this is the empirical proof that figures never touch |
-| `moved` on dense frames | 7.2–8.4% mean, 13.4–18.2% p95 |
-| Mid-band pixels in the delivered H.264 | 0.37–0.62% (edge ringing only) |
+| `connectedComponents(frame) == len(pieces)` | 0 failures — empirical proof that figures never touch, including tilted ones |
+| `moved` on dense frames | 7.4% mean, 14.3% p95 at 64×48 |
+| Mid-band pixels in the delivered H.264 | 0.12% at 64×48 (edge ringing only) |
+| Tilt actually present | axis-aligned edge energy 0.85 → 0.72 |
 
 The component check is the one that matters for the brief: if two figures
 touched, the blob count would drop below the piece count and the check would
-fail. It never did.
+fail. It never did, including with 40% of the pieces tilted.
 
 ## Knobs
 
 | flag | effect |
 |---|---|
-| `--cell` | output px per grid cell; smaller = finer figures, more pieces |
+| `--cell` | output px per grid cell; smaller = smaller figures, more pieces (default 20) |
 | `--out-width` | output width (grid height follows the source aspect) |
 | `--seam` | px each piece is shrunk; the visible gap is `2 * seam` |
-| `--budget` | max simultaneous pieces |
+| `--budget` | max simultaneous pieces (default 600 at 64×48) |
 | `--tau` | minimum gain to place a piece (higher = stricter, cleaner silhouettes) |
+| `--rot` | share of newly placed pieces that get a tilt (0 disables it) |
+| `--rot-range` | max tilt in degrees, both ways |
+| `--seed` | changes which pieces get tilted and by how much |
 | `--gamma`, `--no-stretch` | how hard the demand field is pushed to binary |
 | `--keep-fit` | how white a piece's cells must stay for it to survive |
 | `--churn` | share of the set allowed to move per frame |
@@ -193,9 +234,13 @@ fail. It never did.
 ## Limitations
 
 * A 99%-white flash is rendered as near-black under `auto`, because the
-  silhouette really is a 0.7% minority there. Use `keep` if that bothers you.
+  silhouette really is a 0.7% minority there. `keep` (the default) does not do
+  this.
 * Mid-gray frames become halftone dither (each cell independently decided), so
   IoU understates how they look. That is inherent to solid binary pieces.
+* Tilted figures lose ~16% of their area to the clip at ±20°, and the cut is
+  axis-aligned, so a tilted piece can show a straight shaved edge. Raising
+  `--rot-range` past ~25° makes this obvious.
 * No compensation for camera motion — not needed here, but a panning source
   would need the frozen set translated by the global flow first.
 * Features smaller than one cell cannot be represented. In the fade-in at the
