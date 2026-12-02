@@ -17,7 +17,8 @@ source frame count.
 
 | variant | grid | pieces/frame | moved/frame | moved p95 | IoU | size |
 |---|---|---|---|---|---|---|
-| **`keep` seam 3, tilt 40%, audio** (default) | 64×48 | 264.1 | 7.4% | 14.3% | 0.897 | 27.1 MB |
+| **`keep` seam 3, tilt 85%, audio** (default) | 80×60 | 413.2 | 7.5% | 14.4% | 0.906 | 41.2 MB |
+| `keep` seam 3, tilt 40%, audio | 64×48 | 264.1 | 7.4% | 14.3% | 0.897 | 27.1 MB |
 | `keep` seam 3, no tilt | 64×48 | 264.1 | 7.4% | 14.3% | 0.897 | 15.0 MB |
 | `auto` seam 3 | 40×30 | 54.5 | 8.4% | 18.2% | 0.838 | 11.7 MB |
 | `keep` seam 3 | 40×30 | 101.1 | 7.2% | 13.4% | 0.870 | 16.8 MB |
@@ -27,11 +28,13 @@ source frame count.
 * **`moved`** is the share of figures that existed in the previous frame and had
   to leave in this one. That is the number the "most figures stay put"
   requirement is about, so it is measured directly rather than assumed.
-* The default muxes the source's own audio track (`--audio source`). Without it
-  the same render is 21.7 MB; with it, 27.1 MB (AAC 192 kbps).
-* Tilt does not change the layout at all: the two 64×48 `keep` rows have
-  identical piece counts, churn and IoU, and differ only in the render (21.7 MB
-  vs 15.0 MB, because tilted edges cost more bits).
+* The default muxes the source's own audio track (`--audio source`). For the
+  64×48 variant that same render is 21.7 MB silent and 27.1 MB with audio
+  (AAC 192 kbps).
+* Tilt does not change the layout at all: the two 64×48 rows with and without
+  tilt have identical piece counts, churn and IoU, and differ only in the render
+  (27.1 MB vs 15.0 MB, because tilted edges cost more bits). The 80×60 rows are a
+  finer grid, not just a tilt change.
 * `seam` changes only the render as well, so the two seam variants of the same
   polarity are pixel-identical in coverage.
 
@@ -66,9 +69,9 @@ python3 -m pentomino.cli render --src data/source.mp4 \
     --metrics out/metrics.csv --report out/report.json
 ```
 
-Defaults are the chosen look: `--cell 20`, `--seam 3`, `--polarity keep`,
-`--budget 600`, `--rot 0.4 --rot-range 20`, `--audio source`. A full render
-takes ~110 s.
+Defaults are the chosen look: `--cell 16`, `--seam 3`, `--polarity keep`,
+`--budget 1000`, `--rot 0.85 --rot-range 20`, `--audio source`. A full render
+takes ~145 s.
 
 `--audio` takes `source` (mux the input's own track, the default and a no-op if
 the input is silent), `none`, or a path to any audio file. The audio is encoded
@@ -83,7 +86,7 @@ shows the look without needing the temporal pass.
 
 ### 1. Demand field
 
-Each frame is downsampled to a coarse grid (64×48 cells at 20 px per cell).
+Each frame is downsampled to a coarse grid (80×60 cells at 16 px per cell).
 Cell `(y, x)` of the demand field `D` says how much white ink belongs there, in
 `[0, 1]`. Everything downstream only ever sees this grid, which is what makes
 the search cheap and — more importantly — makes it stable: sub-cell jitter in
@@ -134,7 +137,7 @@ and crops afterwards.
 
 ### 5. Tilt
 
-Some figures are rendered at a small angle (`--rot 0.4`, `--rot-range 20`). Two
+Most figures are rendered at a small angle (`--rot 0.85`, `--rot-range 20`). Two
 details make this work:
 
 **The angle comes from a hash of the piece's identity and position, not from an
@@ -213,9 +216,9 @@ Measured, not assumed. `--check-every 15` on the vertical slice, `--check-every
 | Output frame count vs source | 6573 vs 6573, duration 219.100 s |
 | Every sampled frame is strictly `{0, 255}` before encoding | 0 failures |
 | `connectedComponents(frame) == len(pieces)` | 0 failures — empirical proof that figures never touch, including tilted ones |
-| `moved` on dense frames | 7.4% mean, 14.3% p95 at 64×48 |
-| Mid-band pixels in the delivered H.264 | 0.12% at 64×48 (edge ringing only) |
-| Tilt actually present | axis-aligned edge energy 0.85 → 0.72 |
+| `moved` on dense frames | 7.5% mean, 14.4% p95 at 80×60 |
+| Mid-band pixels in the delivered H.264 | 0.24% at 80×60 (edge ringing only) |
+| Tilt actually present | axis-aligned edge energy 0.85 (no tilt) → 0.72 (40%) → 0.51 (85%) |
 | Audio track present and complete | 6573 frames video 219.100 s, AAC 44.1 kHz stereo 219.103 s |
 | Audio in sync with source | best cross-correlation lag 0 samples over 20 s, r = 0.9990 |
 | Audio not silent / not clipped | mean −9.2 dB vs source −8.5 dB, max 0.0 dB |
@@ -231,7 +234,7 @@ fail. It never did, including with 40% of the pieces tilted.
 | `--cell` | output px per grid cell; smaller = smaller figures, more pieces (default 20) |
 | `--out-width` | output width (grid height follows the source aspect) |
 | `--seam` | px each piece is shrunk; the visible gap is `2 * seam` |
-| `--budget` | max simultaneous pieces (default 600 at 64×48) |
+| `--budget` | max simultaneous pieces (default 1000 at 80×60; the grid caps out near 960) |
 | `--tau` | minimum gain to place a piece (higher = stricter, cleaner silhouettes) |
 | `--rot` | share of newly placed pieces that get a tilt (0 disables it) |
 | `--rot-range` | max tilt in degrees, both ways |

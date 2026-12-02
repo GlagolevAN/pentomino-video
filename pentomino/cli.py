@@ -306,15 +306,15 @@ def build_parser():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--src", required=True)
     common.add_argument("--out-width", type=int, default=1280)
-    common.add_argument("--cell", type=int, default=20)
+    common.add_argument("--cell", type=int, default=16)
     common.add_argument("--gamma", type=float, default=1.4)
     common.add_argument("--no-stretch", action="store_true")
-    common.add_argument("--budget", type=int, default=600)
+    common.add_argument("--budget", type=int, default=1000)
     common.add_argument("--tau", type=float, default=0.75)
     common.add_argument("--polarity", default="keep",
                         help="keep | auto | invert (preview accepts a comma list)")
     common.add_argument("--deadband", type=float, default=0.04)
-    common.add_argument("--rot", type=float, default=0.4,
+    common.add_argument("--rot", type=float, default=0.85,
                         help="share of newly placed pieces that get a tilt")
     common.add_argument("--rot-range", type=float, default=20.0,
                         help="max tilt in degrees, both ways")
@@ -334,7 +334,7 @@ def build_parser():
 
     r = sub.add_parser("render", parents=[common])
     r.add_argument("--out", default="out/render.mp4")
-    r.add_argument("--seam", type=int, default=6)
+    r.add_argument("--seam", type=int, default=3)
     r.add_argument("--start", type=int, default=0)
     r.add_argument("--end", type=int, default=0)
     r.add_argument("--keep-fit", type=float, default=0.5)
