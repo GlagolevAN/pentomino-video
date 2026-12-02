@@ -1,0 +1,202 @@
+# pentomino-video
+
+Recreate a black-and-white video as **white pentomino figures on black**, with
+visible space between the figures and a frame-to-frame behaviour where most
+figures stay put and only the ones the picture moved are rearranged.
+
+Built for one clip — [Bad Apple!!](https://example.invalid/source-video)
+(640×480, 30 fps, 3:39) — but the pipeline is generic: any grayscale video works.
+
+The source video is not committed. Fetch it with `scripts/download.sh`
+(the source URL and the 640×480 format id are the defaults).
+
+## Results
+
+Output is 1280×960 (2× the source), 30 fps, 6573 frames, exactly matching the
+source frame count. All four variants take ~1 minute each to render.
+
+| variant | pieces/frame | moved/frame | moved p95 | IoU | size |
+|---|---|---|---|---|---|
+| `auto` seam 3 | 54.5 | 8.4% | 18.2% | 0.838 | 11.7 MB |
+| `auto` seam 10 | 54.5 | 8.4% | 18.2% | 0.838 | 4.3 MB |
+| `keep` seam 3 | 101.1 | 7.2% | 13.4% | 0.870 | 16.8 MB |
+| `keep` seam 10 | 101.1 | 7.2% | 13.4% | 0.870 | 4.9 MB |
+
+* **`moved`** is the share of figures that existed in the previous frame and had
+  to leave in this one. That is the number the "most figures stay put"
+  requirement is about, so it is measured directly rather than assumed.
+* `seam` only changes the render, never the layout, so the two seam variants of
+  the same polarity are pixel-identical in coverage and differ only in how much
+  each piece is shrunk.
+
+`auto` and `keep` are the two readings of the source, explained under
+[Polarity](#polarity). Look at `out/compare_*.mp4` (source left, render right)
+and `out/sheet_final_*.png` (12 frames tiled) to choose.
+
+## Install
+
+```bash
+python3 -m pip install -r requirements.txt     # numpy, opencv-python-headless
+```
+
+`ffmpeg` must be on `PATH`. Note that **this repo does not use OpenCV's video
+I/O**: the build on the target box is compiled with `FFMPEG: NO`, so
+`cv2.VideoCapture` cannot open anything. `pentomino/video.py` drives the
+`ffmpeg` binary over pipes instead; cv2 is only used for `resize`, `erode` and
+`connectedComponents`.
+
+## Usage
+
+```bash
+./scripts/download.sh                                   # -> data/source.mp4
+
+python3 -m pentomino.cli analyze --src data/source.mp4
+python3 -m pentomino.cli preview --src data/source.mp4 \
+    --frames 60,300,900,1800,3000,4200,5400 \
+    --seam 3,10 --polarity keep,auto --out out/preview
+
+python3 -m pentomino.cli render --src data/source.mp4 \
+    --out out/badapple_auto_seam3.mp4 --seam 3 --polarity auto \
+    --metrics out/metrics.csv --report out/report.json
+```
+
+`render` accepts `--start` / `--end` (frame numbers, `--end 0` means "to the
+end") for excerpts. `preview` solves each requested frame independently, so it
+shows the look without needing the temporal pass.
+
+## How it works
+
+### 1. Demand field
+
+Each frame is downsampled to a coarse grid (40×30 cells at 32 px per cell).
+Cell `(y, x)` of the demand field `D` says how much white ink belongs there, in
+`[0, 1]`. Everything downstream only ever sees this grid, which is what makes
+the search cheap and — more importantly — makes it stable: sub-cell jitter in
+the source cannot move a piece. A per-frame percentile stretch and a gamma of
+1.4 push the field toward binary; an EMA (`alpha 0.6`) smooths it in time.
+
+### 2. Gain of a piece is exact, and it protects dark contours
+
+Minimising `0.5 * sum (D - C)^2` where `C` is coverage (1 or 0, cells covered at
+most once). Adding a piece flips five cells from 0 to 1, so the change is exactly
+
+```latex
+\Delta = 2.5 - \sum_{c \in P} D(c)
+```
+
+and the gain is `sum(D) - 2.5`. No hand-tuned dark penalty is needed: a piece
+must average better than half-white over its cells, so a piece straddling a thin
+black contour scores negative and is never placed. That is what keeps faces and
+hair — the entire visual vocabulary of this clip — from being eaten.
+
+### 3. Anchor-first placement, not global-max
+
+Global-max matching pursuit was the obvious choice and it was wrong. On a dense
+region every placement ties at the same score, so the order degenerates into
+random sequential adsorption, which saturates near 60% and leaves a third of the
+white area as single-cell static (measured IoU 0.80). Ties also made `argmax`
+pick one orientation every time — 147 of 163 pieces were the same `F`.
+
+Instead, take the **topmost-leftmost bright cell that is still uncovered** and
+choose the best piece *that covers that cell*. No coverable cell is skipped, so
+dense regions stay dense (IoU 0.84–0.87), and the choice among the candidates
+anchored there is still free, so all twelve shapes appear. A deterministic
+`1e-3` jitter breaks exact ties without ever overriding a real difference in
+gain.
+
+### 4. The gap is a render property
+
+The layout tiles tightly — pieces may share a cell border and never overlap. The
+visible gap comes from eroding each piece's rasterised union by `seam` pixels
+before stamping it down. Eroding the union (not the individual cells) keeps
+interior cell boundaries merged while every boundary between two *different*
+pieces opens by `2 * seam` px, and the seam is a single number.
+
+Gotcha worth recording: `cv2.erode` uses `morphologyDefaultBorderValue()`, i.e.
+`+inf`, so **an object touching the image border is not eroded at all**. Pieces
+fill their bounding box, so without padding first the seam silently does not
+exist and neighbouring pieces merge. `render.py` pads by `seam` before eroding
+and crops afterwards.
+
+### 5. Temporal behaviour: a token bucket, not a percentage
+
+Every existing piece is scored by how white its own five cells still are; pieces
+below `keep_fit` may leave, but only as fast as a change budget allows. The
+budget refills at `churn * budget` per frame and accumulates up to one full
+set's worth, so `moved` stays around 7–8% per frame regardless of how violent
+the source is. When survival collapses (under 45% of pieces still fit), the
+refill rate jumps to `burst` so a scene change resolves in a few frames instead
+of half a second.
+
+The budget is tied to the *piece budget*, not the current piece count. A
+percentage of the current count starves small sets: with one piece on screen
+`round(0.06 * 1)` is 1, so every frame dropped the only piece and re-added one,
+and the set could never grow. An absolute count is just as wrong in the other
+direction — with 13 pieces and a 12-token budget the set entered a 2-frame limit
+cycle (13 → 1 → 13). The fractional carry is what makes it scale.
+
+### 6. Polarity
+
+Roughly 41% of Bad Apple's frames are majority-white, and the clip deliberately
+flips between white-on-black and black-on-white. Both readings are implemented:
+
+* **`keep`** tiles the bright regions literally. On an inverted scene you get a
+  wall of white pieces with a silhouette-shaped hole in it. Higher coverage
+  (101 pieces/frame), and it preserves the clip's own polarity rhythm.
+* **`auto`** inverts majority-bright frames, so the figures are always the
+  minority (silhouette) region and the result is always white-on-black. Fewer
+  pieces (54.5/frame), closer to a literal reading of the brief.
+
+Inversion is decided with a ±0.04 deadband so a 50/50 frame cannot flicker
+polarity; a flip resets the temporal EMA.
+
+### 7. No cut detector, on purpose
+
+The usual approach is to reset the state on a scene cut. Here the median
+frame-to-frame difference over the whole clip is 0.10 and 49.5% of frames exceed
+that, because the video is built out of fast motion, flashes and strobes — any
+sane threshold fires on half the frames. The fit test is a better signal: it
+asks "did this piece still belong there", which is what actually matters. So
+there is no cut detector, and the churn budget provides the dissolve.
+
+## Verification
+
+These are measured, not assumed (`--check-every 30`, 219 checks per variant):
+
+| check | result |
+|---|---|
+| Output frame count vs source | 6573 vs 6573, duration 219.100 s |
+| Every sampled frame is strictly `{0, 255}` before encoding | 0 failures |
+| `connectedComponents(frame) == len(pieces)` | 0 failures — this is the empirical proof that figures never touch |
+| `moved` on dense frames | 7.2–8.4% mean, 13.4–18.2% p95 |
+| Mid-band pixels in the delivered H.264 | 0.37–0.62% (edge ringing only) |
+
+The component check is the one that matters for the brief: if two figures
+touched, the blob count would drop below the piece count and the check would
+fail. It never did.
+
+## Knobs
+
+| flag | effect |
+|---|---|
+| `--cell` | output px per grid cell; smaller = finer figures, more pieces |
+| `--out-width` | output width (grid height follows the source aspect) |
+| `--seam` | px each piece is shrunk; the visible gap is `2 * seam` |
+| `--budget` | max simultaneous pieces |
+| `--tau` | minimum gain to place a piece (higher = stricter, cleaner silhouettes) |
+| `--gamma`, `--no-stretch` | how hard the demand field is pushed to binary |
+| `--keep-fit` | how white a piece's cells must stay for it to survive |
+| `--churn` | share of the set allowed to move per frame |
+| `--burst`, `--burst-frac` | faster refill when a scene change collapses survival |
+| `--alpha` | temporal EMA weight of the new frame |
+
+## Limitations
+
+* A 99%-white flash is rendered as near-black under `auto`, because the
+  silhouette really is a 0.7% minority there. Use `keep` if that bothers you.
+* Mid-gray frames become halftone dither (each cell independently decided), so
+  IoU understates how they look. That is inherent to solid binary pieces.
+* No compensation for camera motion — not needed here, but a panning source
+  would need the frozen set translated by the global flow first.
+* Features smaller than one cell cannot be represented. In the fade-in at the
+  start, a few isolated bright cells produce frames with zero pieces.
