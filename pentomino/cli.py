@@ -15,7 +15,7 @@ from .demand import PolarityTracker, Smoothed, to_grid
 from .pack import decorate, occupancy, solve
 from .render import Renderer
 from .tiler import Tiler
-from .video import FrameReader, FrameWriter, probe
+from .video import FrameReader, FrameWriter, has_audio, probe
 
 
 def grid_size(src_w, src_h, out_width, cell):
@@ -190,8 +190,14 @@ def cmd_render(args):
 
     end = args.end if args.end else None
     total = (end - args.start) if end else (info.frames - args.start)
+    audio = None
+    if args.audio == "source":
+        audio = args.src if has_audio(args.src) else None
+    elif args.audio != "none":
+        audio = args.audio
     print(f"grid {gw}x{gh} cell {args.cell}px -> {width}x{height}, "
-          f"{total} frames, seam {args.seam}px")
+          f"{total} frames, seam {args.seam}px, "
+          f"audio {'none' if audio is None else audio}")
 
     rows = []
     summary = {"frames": 0, "churn": [], "iou": [], "pieces": [], "checks": 0,
@@ -199,7 +205,8 @@ def cmd_render(args):
     t0 = time.time()
 
     with FrameReader(args.src, info) as reader, \
-            FrameWriter(out, width, height, info.fps, crf=args.crf) as writer:
+            FrameWriter(out, width, height, info.fps, crf=args.crf,
+                        audio=audio) as writer:
         for idx, gray in enumerate(reader):
             if idx < args.start:
                 continue
@@ -336,6 +343,8 @@ def build_parser():
     r.add_argument("--burst-frac", type=float, default=0.55)
     r.add_argument("--alpha", type=float, default=0.6)
     r.add_argument("--crf", type=int, default=18)
+    r.add_argument("--audio", default="source",
+                   help="'source' to mux the input's audio track, 'none', or a path")
     r.add_argument("--check-every", type=int, default=30)
     r.add_argument("--metrics", default="")
     r.add_argument("--report", default="")

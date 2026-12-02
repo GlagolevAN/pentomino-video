@@ -29,6 +29,15 @@ class VideoInfo:
         )
 
 
+def has_audio(path) -> bool:
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a",
+         "-show_entries", "stream=index", "-of", "csv=p=0", str(path)],
+        capture_output=True, text=True,
+    ).stdout
+    return bool(out.strip())
+
+
 def probe(path) -> VideoInfo:
     out = subprocess.run(
         [
@@ -85,21 +94,26 @@ class FrameReader:
 
 
 class FrameWriter:
-    """Encodes 8-bit grayscale frames to H.264."""
+    """Encodes 8-bit grayscale frames to H.264, optionally muxing an audio track."""
 
-    def __init__(self, path, width, height, fps, crf=18, preset="medium"):
+    def __init__(self, path, width, height, fps, crf=18, preset="medium", audio=None):
         self.width, self.height = int(width), int(height)
-        self._proc = subprocess.Popen(
-            [
-                "ffmpeg", "-v", "error", "-y",
-                "-f", "rawvideo", "-pix_fmt", "gray",
-                "-s", f"{self.width}x{self.height}", "-r", str(fps), "-i", "-",
-                "-c:v", "libx264", "-preset", preset, "-crf", str(crf),
-                "-pix_fmt", "yuv420p", "-movflags", "+faststart",
-                str(path),
-            ],
-            stdin=subprocess.PIPE,
-        )
+        cmd = [
+            "ffmpeg", "-v", "error", "-y",
+            "-f", "rawvideo", "-pix_fmt", "gray",
+            "-s", f"{self.width}x{self.height}", "-r", str(fps), "-i", "-",
+        ]
+        if audio:
+            cmd += ["-i", str(audio)]
+        cmd += ["-c:v", "libx264", "-preset", preset, "-crf", str(crf),
+                "-pix_fmt", "yuv420p"]
+        if audio:
+            # -shortest: the source audio and the raw video pipe can disagree by
+            # a few ms, which would otherwise leave an audio-only tail.
+            cmd += ["-map", "0:v:0", "-map", "1:a:0",
+                    "-c:a", "aac", "-b:a", "192k", "-shortest"]
+        cmd += ["-movflags", "+faststart", str(path)]
+        self._proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
 
     def write(self, frame: np.ndarray):
         if frame.shape != (self.height, self.width):

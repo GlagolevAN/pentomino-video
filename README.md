@@ -17,7 +17,7 @@ source frame count.
 
 | variant | grid | pieces/frame | moved/frame | moved p95 | IoU | size |
 |---|---|---|---|---|---|---|
-| **`keep` seam 3, tilt 40%** (default) | 64×48 | 264.1 | 7.4% | 14.3% | 0.897 | 21.7 MB |
+| **`keep` seam 3, tilt 40%, audio** (default) | 64×48 | 264.1 | 7.4% | 14.3% | 0.897 | 27.1 MB |
 | `keep` seam 3, no tilt | 64×48 | 264.1 | 7.4% | 14.3% | 0.897 | 15.0 MB |
 | `auto` seam 3 | 40×30 | 54.5 | 8.4% | 18.2% | 0.838 | 11.7 MB |
 | `keep` seam 3 | 40×30 | 101.1 | 7.2% | 13.4% | 0.870 | 16.8 MB |
@@ -27,6 +27,8 @@ source frame count.
 * **`moved`** is the share of figures that existed in the previous frame and had
   to leave in this one. That is the number the "most figures stay put"
   requirement is about, so it is measured directly rather than assumed.
+* The default muxes the source's own audio track (`--audio source`). Without it
+  the same render is 21.7 MB; with it, 27.1 MB (AAC 192 kbps).
 * Tilt does not change the layout at all: the two 64×48 `keep` rows have
   identical piece counts, churn and IoU, and differ only in the render (21.7 MB
   vs 15.0 MB, because tilted edges cost more bits).
@@ -65,7 +67,13 @@ python3 -m pentomino.cli render --src data/source.mp4 \
 ```
 
 Defaults are the chosen look: `--cell 20`, `--seam 3`, `--polarity keep`,
-`--budget 600`, `--rot 0.4 --rot-range 20`. A full render takes ~110 s.
+`--budget 600`, `--rot 0.4 --rot-range 20`, `--audio source`. A full render
+takes ~110 s.
+
+`--audio` takes `source` (mux the input's own track, the default and a no-op if
+the input is silent), `none`, or a path to any audio file. The audio is encoded
+to AAC 192 kbps and cut with `-shortest`, because the raw-video pipe and the
+audio track can disagree by a few milliseconds.
 
 `render` accepts `--start` / `--end` (frame numbers, `--end 0` means "to the
 end") for excerpts. `preview` solves each requested frame independently, so it
@@ -208,6 +216,9 @@ Measured, not assumed. `--check-every 15` on the vertical slice, `--check-every
 | `moved` on dense frames | 7.4% mean, 14.3% p95 at 64×48 |
 | Mid-band pixels in the delivered H.264 | 0.12% at 64×48 (edge ringing only) |
 | Tilt actually present | axis-aligned edge energy 0.85 → 0.72 |
+| Audio track present and complete | 6573 frames video 219.100 s, AAC 44.1 kHz stereo 219.103 s |
+| Audio in sync with source | best cross-correlation lag 0 samples over 20 s, r = 0.9990 |
+| Audio not silent / not clipped | mean −9.2 dB vs source −8.5 dB, max 0.0 dB |
 
 The component check is the one that matters for the brief: if two figures
 touched, the blob count would drop below the piece count and the check would
@@ -230,6 +241,7 @@ fail. It never did, including with 40% of the pieces tilted.
 | `--churn` | share of the set allowed to move per frame |
 | `--burst`, `--burst-frac` | faster refill when a scene change collapses survival |
 | `--alpha` | temporal EMA weight of the new frame |
+| `--audio` | `source`, `none`, or a path to an audio file to mux |
 
 ## Limitations
 
